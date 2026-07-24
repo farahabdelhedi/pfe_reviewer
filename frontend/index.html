@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JurIA — Analysez votre rapport de PFE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wordmark">
+    <span class="wordmark-mark">§</span>
+    <span class="wordmark-text">JurIA</span>
+  </div>
+  <p class="tagline">Évaluez votre rapport de PFE avant de le déposer</p>
+</header>
+
+<main class="dossier">
+
+  <nav class="tabs" role="tablist" aria-label="Choix de l'outil">
+    <button class="tab is-active" role="tab" aria-selected="true" id="tab-analyse" data-target="panel-analyse">
+      Analyser un rapport
+    </button>
+    <button class="tab" role="tab" aria-selected="false" id="tab-plagiat" data-target="panel-plagiat">
+      Vérificateur plagiat
+    </button>
+    <button class="tab" role="tab" aria-selected="false" id="tab-chat" data-target="panel-chat">
+      Assistant
+    </button>
+  </nav>
+
+  <section class="panel" id="panel-analyse" role="tabpanel" aria-labelledby="tab-analyse">
+
+    <div class="upload-stage" id="upload-stage">
+      <div class="dropzone" id="dropzone">
+        <p class="dropzone-title">Glissez votre rapport PFE ici</p>
+        <p class="dropzone-sub">ou</p>
+        <label class="btn-browse">
+          Parcourir un fichier
+          <input type="file" id="file-input" accept="application/pdf" hidden>
+        </label>
+        <p class="dropzone-hint">Format PDF uniquement</p>
+      </div>
+    </div>
+
+    <div class="preview-stage" id="preview-stage" hidden>
+      <div class="pdf-preview-card">
+        <div class="pdf-preview-header">
+          <span class="file-icon" aria-hidden="true">▤</span>
+          <span class="file-name" id="file-name"></span>
+          <button class="btn-text" id="btn-change-file" type="button">changer</button>
+        </div>
+        <iframe class="pdf-preview-frame" id="pdf-preview-frame" title="Aperçu du rapport PDF"></iframe>
+      </div>
+      <button class="btn-primary btn-analyser" id="btn-analyser" type="button">Analyser le rapport</button>
+    </div>
+
+    <div class="error-stage" id="error-stage" hidden>
+      <p class="error-message" id="error-message"></p>
+      <button class="btn-text" id="btn-retry" type="button">réessayer</button>
+    </div>
+
+    <div class="analysis-stage" id="analysis-stage" hidden>
+      <p class="analysis-title" id="analysis-title">Analyse en cours…</p>
+
+      <div class="progress-bar" id="progress-bar">
+        <div class="progress-bar-fill" id="progress-bar-fill"></div>
+      </div>
+      <p class="progress-label" id="progress-label"></p>
+
+      <ol class="agent-steps" id="agent-steps">
+        <li class="agent-step" data-agent="structure">
+          <div class="agent-step-head">
+            <span class="agent-step-icon" aria-hidden="true">○</span>
+            <span class="agent-step-name">Structure du rapport</span>
+          </div>
+          <div class="agent-step-body" hidden></div>
+        </li>
+        <li class="agent-step" data-agent="biblio">
+          <div class="agent-step-head">
+            <span class="agent-step-icon" aria-hidden="true">○</span>
+            <span class="agent-step-name">Bibliographie</span>
+          </div>
+          <div class="agent-step-body" hidden></div>
+        </li>
+        <li class="agent-step" data-agent="langue">
+          <div class="agent-step-head">
+            <span class="agent-step-icon" aria-hidden="true">○</span>
+            <span class="agent-step-name">Langue et style</span>
+          </div>
+          <div class="agent-step-body" hidden></div>
+        </li>
+        <li class="agent-step" data-agent="contenu">
+          <div class="agent-step-head">
+            <span class="agent-step-icon" aria-hidden="true">○</span>
+            <span class="agent-step-name">Contenu</span>
+          </div>
+          <div class="agent-step-body" hidden></div>
+        </li>
+      </ol>
+
+      <div class="score-global" id="score-global" hidden>
+        <div class="score-global-number">
+          <span class="score-global-value" id="score-global-value">—</span>
+          <span class="score-global-max">/10</span>
+        </div>
+        <div class="score-global-meta">
+          <span class="badge" id="score-global-mention"></span>
+          <p class="score-global-note" id="score-global-note"></p>
+        </div>
+      </div>
+
+      <button class="btn-text" id="btn-nouveau-rapport" type="button" hidden>analyser un autre rapport</button>
+    </div>
+
+  </section>
+
+  <section class="panel" id="panel-plagiat" role="tabpanel" aria-labelledby="tab-plagiat" hidden>
+    <div class="chat-shell">
+      <p class="chat-shell-title">Le vérificateur de plagiat arrive dans une prochaine étape</p>
+      <p class="chat-shell-sub">
+        Vous pourrez déposer votre rapport pour vérifier son taux de similarité avec des
+        sources existantes, avec un détail des passages concernés et leur origine probable.
+      </p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat" hidden>
+    <div class="chat-shell chat-shell-active">
+      <div class="chat-messages" id="chat-messages" aria-live="polite">
+        <p class="chat-titre-vide" id="chat-titre-vide">Assistant JurIA</p>
+      </div>
+      <div class="chat-input-row">
+        <label class="btn-icon-upload" title="Joindre un rapport PDF">
+          <span aria-hidden="true">▤</span>
+          <input type="file" id="chat-file-input" accept="application/pdf" hidden>
+        </label>
+        <button class="btn-icon-mic" id="chat-mic-btn" type="button" title="Poser ma question à l'oral" aria-pressed="false">
+          <span class="btn-icon-mic-glyph" aria-hidden="true">🎤</span>
+        </button>
+        <input type="text" id="chat-input" placeholder="Posez votre question…">
+        <button class="btn-primary" id="chat-send" type="button">Envoyer</button>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<section class="features">
+  <div class="features-inner">
+    <h2 class="features-title">Trois outils, un seul dépôt</h2>
+    <p class="features-sub">Tout ce qu'il faut pour vérifier votre rapport avant de le rendre.</p>
+
+    <div class="features-row">
+
+      <div class="feature-card">
+        <span class="feature-number">01</span>
+        <span class="feature-icon feature-icon-analyse" aria-hidden="true">▤</span>
+        <h3 class="feature-card-title">Analyseur de rapport</h3>
+        <p class="feature-card-text">
+          Déposez votre PFE en PDF. L'analyseur passe en revue la structure, la bibliographie,
+          la langue et le contenu, puis vous donne une note globale sur 10 ainsi que la liste
+          des erreurs à corriger avant le dépôt.
+        </p>
+      </div>
+
+      <div class="feature-card">
+        <span class="feature-number">02</span>
+        <span class="feature-icon feature-icon-plagiat" aria-hidden="true">✓</span>
+        <h3 class="feature-card-title">Vérificateur de plagiat</h3>
+        <p class="feature-card-text">
+          Comparez votre rapport à des sources existantes pour estimer son taux de similarité,
+          avec le détail des passages concernés et leur origine probable.
+        </p>
+      </div>
+
+      <div class="feature-card">
+        <span class="feature-number">03</span>
+        <span class="feature-icon feature-icon-chat" aria-hidden="true">◈</span>
+        <h3 class="feature-card-title">Assistant</h3>
+        <p class="feature-card-text">
+          Posez des questions générales sur la rédaction d'un PFE — structure type, normes
+          APA, mise en forme — ou déposez votre rapport pour poser des questions précises
+          dessus.
+        </p>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>
