@@ -1,40 +1,27 @@
 """
-utils/llm_json.py — Nettoyage des réponses LLM avant parsing JSON.
+Nettoyage défensif des réponses LLM avant parsing JSON.
 
-Nécessaire depuis le passage à Qwen3 (modèle "thinking") : contrairement
-à llama3.1, Qwen3 génère par défaut un bloc <think>...</think> avant sa
-vraie réponse. Comme ce raisonnement mentionne souvent lui-même du JSON
-ou des accolades, un simple reponse.find("{") / reponse.rfind("}") sur
-le texte brut peut capturer le mauvais fragment. Cette fonction retire
-systématiquement tout bloc <think> avant que quoi que ce soit d'autre
-ne touche la réponse (parsing JSON, regex de repli...).
+Garde ce nettoyage même avec llama3.1 (qui ne produit pas de <think>) :
+c'est une protection à coût nul, utile si un jour tu changes de modèle
+ou d'endpoint sans y repenser.
 """
 import re
 
-_MOTIF_THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-
 
 def nettoyer_reponse_llm(reponse: str) -> str:
-    """
-    Retire tout bloc <think>...</think> d'une réponse brute du LLM,
-    AVANT toute recherche de JSON dedans.
-
-    Gère aussi le cas d'une balise ouvrante sans fermeture (réponse
-    coupée en plein raisonnement, ex: max_tokens atteint avant la fin
-    du <think>) : on coupe tout à partir de <think> plutôt que de
-    laisser passer un raisonnement non terminé qui polluerait le
-    parsing JSON.
-
-    Ne fait rien de plus qu'un .strip() si aucune balise <think> n'est
-    présente — comportement inchangé pour un modèle qui n'en produit
-    pas (llama3.1).
-    """
     if not reponse:
-        return reponse
+        return ""
 
-    nettoye = _MOTIF_THINK.sub("", reponse)
+    # Retire un bloc <think>...</think> complet, s'il existe.
+    reponse = re.sub(r"<think>.*?</think>", "", reponse, flags=re.DOTALL)
 
-    if "<think>" in nettoye.lower():
-        nettoye = re.split(r"<think>", nettoye, maxsplit=1, flags=re.IGNORECASE)[0]
+    # Retire un bloc <think> resté OUVERT (tronqué par manque de budget) :
+    # tout ce qui suit "<think>" jusqu'à la fin est supprimé, plutôt que
+    # de laisser une accolade de raisonnement corrompre le JSON.
+    reponse = re.sub(r"<think>.*$", "", reponse, flags=re.DOTALL)
 
-    return nettoye.strip()
+    # Retire les éventuelles balises markdown ```json ... ```
+    reponse = re.sub(r"```json", "", reponse, flags=re.IGNORECASE)
+    reponse = re.sub(r"```", "", reponse)
+
+    return reponse.strip()

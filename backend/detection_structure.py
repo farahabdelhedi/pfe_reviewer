@@ -4,19 +4,33 @@ detection_structure.py
 Détection DÉTERMINISTE (regex) de la présence des sections obligatoires
 d'un rapport PFE, et de la cohérence de numérotation des chapitres.
 
-Principe : tout ce qui est un fait vérifiable sans ambiguïté (une section
-est là ou elle n'est pas là) est décidé ici, en Python pur — jamais par le
-LLM. Le LLM n'intervient que plus tard, pour le jugement qualitatif
-(agent_structure.py), sur des choses qu'un regex ne peut pas trancher
-(la transition entre deux chapitres est-elle bien écrite ?).
+VERSION 2 — SOMMAIRE COMME SOURCE DE VÉRITÉ :
+Au lieu de détecter les chapitres uniquement par regex dans le corps du
+texte (fragile : un sommaire mal exclu produit des doublons, cf. bug
+observé où "Chapitre 1" à "5" étaient tous signalés "répétés" à cause
+d'une fenêtre d'exclusion de sommaire trop courte), on lit d'abord le
+SOMMAIRE — qui liste déjà, dans l'ordre voulu par l'auteur, tous les
+chapitres attendus — puis on VÉRIFIE la présence de chacun dans le
+corps, au lieu de les REDÉCOUVRIR par regex.
+
+Avantages :
+  - la numérotation est vérifiée sur l'ordre du sommaire (vérité de
+    l'auteur), jamais faussée par un artefact de parsing du corps ;
+  - un chapitre annoncé au sommaire mais absent du corps devient une
+    vraie erreur actionnable, au lieu d'un faux "numéro répété" ;
+  - plus besoin de deviner où s'arrête le sommaire avec une fenêtre de
+    taille fixe (ancien LIMITE_PLAGE_SOMMAIRE).
+
+Repli : si aucun sommaire exploitable n'est trouvé (absent, scanné en
+image, ou moins de 2 entrées de niveau chapitre détectées), on retombe
+entièrement sur l'ancienne détection par regex dans le corps — jamais
+bloquant, dégradation propre comme le reste du projet (RAG, OCR...).
 
 VERSION BILINGUE : les rapports PFE peuvent être rédigés en français OU
 en anglais (ex: "Chapter 1" au lieu de "Chapitre 1", "Table of Contents"
 au lieu de "Sommaire", "Acknowledgements" au lieu de "Remerciements",
 "General Introduction" / "General Conclusion"). Tous les motifs
-ci-dessous acceptent désormais les deux langues, pour éviter qu'un
-rapport anglais complet et bien structuré reçoive un score artificiellement
-bas simplement parce que les regex ne reconnaissaient que le français.
+ci-dessous acceptent désormais les deux langues.
 """
 import re
 from dataclasses import dataclass, field
@@ -33,6 +47,29 @@ TAILLE_AVANT_PROPOS = 15000
 # Taille de fenêtre pour chercher la conclusion générale, en partant de la fin.
 TAILLE_FIN = 15000
 
+# Zone maximale lue après le titre "Sommaire" pour y chercher des entrées
+# — large plutôt que fine : on s'arrête de toute façon dès qu'on ne
+# trouve plus d'entrées valides (voir LIGNES_VIDES_FIN_SOMMAIRE), cette
+# constante n'est qu'un garde-fou contre un cas pathologique.
+TAILLE_MAX_ZONE_SOMMAIRE = 20000
+
+# Nombre de lignes vides consécutives qui signalent la fin du sommaire
+# (une fois qu'au moins une entrée a déjà été trouvée).
+LIGNES_VIDES_FIN_SOMMAIRE = 4
+
+# Similarité minimale (proportion de mots du titre du sommaire retrouvés
+# dans un titre du corps) pour considérer qu'un chapitre annoncé au
+# sommaire a bien été retrouvé dans le corps.
+SEUIL_SIMILARITE_TITRE = 0.5
+
+# Écart minimal (en caractères) entre deux détections de "Chapitre N"
+# dans le corps pour que la première soit retenue comme un vrai titre
+# — filtre de repli utilisé uniquement quand on retombe sur l'ancienne
+# méthode par regex pur (pas de sommaire exploitable) : une détection
+# suivie de très près par une autre est le signe d'un sommaire non
+# exclu, pas d'un vrai chapitre.
+ECART_MIN_ENTRE_CHAPITRES_CORPS = 500
+
 
 @dataclass
 class Chapitre:
@@ -40,6 +77,7 @@ class Chapitre:
     numero_normalise: Optional[int]
     position: int                        # position (index caractère) dans le texte complet
     titre_ligne: str
+    trouve_dans_corps: bool = True        # False = annoncé au sommaire mais introuvable dans le corps
 
 
 @dataclass
@@ -54,6 +92,7 @@ class DetectionStructure:
     numerotation_coherente: bool = True
     anomalies_numerotation: list = field(default_factory=list)  # list[str]
     institution_detectee: Optional[str] = None
+    chapitres_source: str = "corps"      # "sommaire" (fiable) ou "corps" (repli regex)
 
 
 # ── Patterns ────────────────────────────────────────────────────
@@ -98,43 +137,52 @@ _PATTERN_REMERCIEMENTS = re.compile(
     re.IGNORECASE | re.MULTILINE
 )
 
-# Résumé / Abstract (déjà bilingue à l'origine)
-_PATTERN_RESUME = re.compile(
-    r"^\s*(r[ée]sum[ée]|abstract)\s*$", re.IGNORECASE | re.MULTILINE
-)
-
 # Introduction (générale) / (General) Introduction
-# Accepte l'ordre français ("Introduction générale") ET l'ordre anglais
-# inversé ("General Introduction").
 _PATTERN_INTRODUCTION = re.compile(
-    r"^\s*(introduction(\s+g[ée]n[ée]rale)?|general\s+introduction)\s*$",
+    r"^\s*(introduction(\s+g[ée]n[ée]rale)?|general\s+introduction.*)\s*$",
     re.IGNORECASE | re.MULTILINE
 )
 
+# Résumé / Abstract — tolère le ":" après Résumé/Abstract (template ENIS)
+_PATTERN_RESUME = re.compile(
+    r"^\s*(r[ée]sum[ée]|abstract)\s*:?\s*$", re.IGNORECASE | re.MULTILINE
+)
+
 # Conclusion (générale) / (General) Conclusion
-# ".*" à la fin du côté anglais pour absorber les variantes du type
-# "General Conclusion and Perspectives" (titre composé, courant en anglais).
 _PATTERN_CONCLUSION = re.compile(
     r"^\s*(conclusion(\s+g[ée]n[ée]rale)?|general\s+conclusion.*)\s*$",
     re.IGNORECASE | re.MULTILINE
 )
 
-# Chapitre N / Chapter N
-# NOTE : un groupe supplémentaire ("chapitre|chapter") a été ajouté en tête
-# -> le numéro de chapitre capturé est maintenant le groupe 2 (pas le
-# groupe 1 comme avant). Voir detecter_chapitres() plus bas, déjà ajusté
-# en conséquence.
+# Chapitre N / Chapter N — utilisé pour (a) le repli sans sommaire,
+# (b) chercher la confirmation d'un chapitre annoncé au sommaire dans
+# le corps.
 _PATTERN_CHAPITRE = re.compile(
     r"^\s*(?:chapitre|chapter)\s+([ivxlcdm]+|\d+)\s*[:\.\-–]?\s*(.*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 
+# Une ligne de sommaire se termine par des pointillés de suite (au moins
+# 2, en pratique souvent beaucoup plus) suivis d'un numéro de page.
+_MOTIF_FIN_ENTREE_SOMMAIRE = re.compile(r'\.{2,}\s*\d+\s*$')
+
+# Extraction du numéro + titre d'une entrée de sommaire de NIVEAU
+# CHAPITRE — accepte "Chapitre 1 ...", "Chapter I ...", ou un numéro nu
+# en tête de ligne ("1. Introduction générale ...... 5"). Le préfixe
+# "chapitre/chapter" est optionnel car certains sommaires ne le
+# répètent pas devant chaque entrée.
+_MOTIF_ENTREE_SOMMAIRE_CHAPITRE = re.compile(
+    r"^\s*(?:chapitre|chapter)?\s*([ivxlcdm]+|\d+)\s*[:\.\-–]?\s*(.+?)\s*\.{2,}\s*\d+\s*$",
+    re.IGNORECASE
+)
+
+# Une entrée de SOUS-section a un numéro à points ("1.1", "2.3.1"...) —
+# on l'exclut du niveau chapitre : seul un numéro "simple" (sans point)
+# ou un chiffre romain compte comme un chapitre de premier niveau.
+_MOTIF_NUMERO_SOUS_SECTION = re.compile(r'^\d+(\.\d+)+$')
+
 _INSTITUTIONS_CONNUES = {
     "ISGIS": r"\bISGIS\b",
-    # \w* regroupe TOUS les campus sous la même collection (ex: "ISET
-    # Jendouba", "ISET Kairouan", "ISETJ" écrit en un seul mot...) —
-    # volontaire : l'utilisateur veut un regroupement par type
-    # d'institution, pas par campus individuel.
     "ISET": r"\bISET\w*\b",
     "ISG": r"\bISG\b",
     "ISI": r"\bISI\b",
@@ -143,10 +191,7 @@ _INSTITUTIONS_CONNUES = {
     "INSAT": r"\bINSAT\b",
     "FST": r"\bFST\b",
     "ENIT": r"\bENIT\b",
-    "ENIS": r"\bENIS\b",  # Ecole Nationale d'Ingénieurs de Sfax — absente avant, ajoutée
-    # FSEG (pas seulement FSEGT) : regroupe Tunis, Sfax, Nabeul,
-    # Mahdia... sous une seule collection "structure_fseg", au lieu de
-    # ne reconnaître que la variante de Tunis comme avant.
+    "ENIS": r"\bENIS\b",
     "FSEG": r"\bFSEG\w*\b",
     "ISAMM": r"\bISAMM\b",
     "TEK-UP": r"\bTEK-UP\b",
@@ -191,59 +236,207 @@ def detecter_page_garde(texte_debut: str) -> bool:
     return nb_trouves >= 2
 
 
-def _plages_sommaire(texte: str) -> list[tuple[int, int]]:
-    """
-    Renvoie les plages (début, fin) des sections "Sommaire" / "Table des
-    matières" / "Table of Contents" (le même motif _PATTERN_SOMMAIRE
-    reconnaît les trois). À l'intérieur de ces plages, les lignes
-    "Chapitre N ... 12" sont des entrées de sommaire, pas de vrais titres —
-    on les exclut en bloc plutôt que ligne par ligne, car un titre de
-    chapitre long y est souvent coupé sur 2 lignes (points de suite +
-    numéro de page sur la ligne suivante), ce qui fait échapper un filtre
-    ligne par ligne à ces entrées.
-    Chaque plage s'arrête à la prochaine "Introduction (générale)" trouvée
-    après le titre (cas du Sommaire, en tête de document), ou va jusqu'à
-    la fin du texte s'il n'y en a pas (cas de la Table des matières finale).
-    """
-    plages = []
-    for m in _PATTERN_SOMMAIRE.finditer(texte):
-        debut = m.start()
-        m_intro = _PATTERN_INTRODUCTION.search(texte, debut)
-        fin = m_intro.start() if m_intro else len(texte)
-        plages.append((debut, fin))
-    return plages
+# ── NOUVEAU : extraction du sommaire comme source de vérité ───────
+
+def _signature_mots(titre: str) -> set:
+    """Représente un titre par l'ensemble de ses mots significatifs
+    (>=3 lettres, minuscules) — sert à recouper un titre du sommaire
+    avec sa contrepartie dans le corps malgré des différences de casse,
+    de ponctuation, ou un retour à la ligne au milieu d'un titre long."""
+    return set(re.findall(r"[a-zà-öø-ÿ]{3,}", titre.lower()))
 
 
-def detecter_chapitres(texte: str) -> list:
+def extraire_chapitres_du_sommaire(texte: str) -> list:
     """
-    Détecte les lignes "Chapitre N" / "Chapter N". Deux filtres, dans
-    l'ordre :
-    1) Ignore tout match tombant dans une plage Sommaire / Table des
-       matières / Table of Contents (cf. _plages_sommaire).
-    2) Fusionne les détections consécutives de MÊME numéro — un en-tête ou
-       pied de page répété "Chapitre 1" / "Chapter 1" sur chaque page du
-       chapitre 1 produit sinon des dizaines de faux chapitres identiques.
+    Repère la section Sommaire/Table des matières/Table of Contents, et
+    en extrait chaque entrée de NIVEAU CHAPITRE (pas les sous-sections
+    numérotées "1.1", "1.2"...) sous forme de dicts
+    {"numero_texte", "numero_normalise", "titre"}, DANS L'ORDRE où
+    l'auteur les a listées.
+
+    Cette liste sert de RÉFÉRENCE : plutôt que de re-découvrir les
+    chapitres par regex dans tout le corps (fragile — cf. le bug où un
+    sommaire mal exclu produisait des "numéros répétés" fantômes), on
+    lit une fois ce que l'auteur a déjà annoncé, puis on VÉRIFIE sa
+    présence dans le corps (voir localiser_chapitres_dans_corps).
+
+    Retourne une liste vide si aucun titre "Sommaire/Table des
+    matières/Table of Contents" n'est trouvé, ou si moins de 2 entrées
+    de niveau chapitre en ressortent (repli attendu dans ces cas : voir
+    detecter_structure_complete).
     """
-    plages_sommaire = _plages_sommaire(texte)
+    m_titre = _PATTERN_SOMMAIRE.search(texte)
+    if not m_titre:
+        return []
+
+    zone = texte[m_titre.end():m_titre.end() + TAILLE_MAX_ZONE_SOMMAIRE]
+    lignes = zone.split("\n")
+
+    entrees = []
+    tampon_titre = ""          # fragments de titre en attente (cas d'un titre coupé sur 2 lignes)
+    lignes_vides_consecutives = 0
+
+    for ligne in lignes:
+        ligne_nettoyee = ligne.strip()
+
+        if not ligne_nettoyee:
+            lignes_vides_consecutives += 1
+            # On tolère quelques lignes vides ISOLÉES à l'intérieur du
+            # sommaire (mise en page), mais plusieurs consécutives une
+            # fois qu'on a déjà trouvé des entrées = fin du sommaire.
+            if lignes_vides_consecutives >= LIGNES_VIDES_FIN_SOMMAIRE and entrees:
+                break
+            continue
+        lignes_vides_consecutives = 0
+
+        if _MOTIF_FIN_ENTREE_SOMMAIRE.search(ligne_nettoyee):
+            # Ligne complète (avec pointillés + numéro de page) : on la
+            # combine avec un éventuel fragment de titre en attente
+            # (titre trop long, coupé sur la ligne précédente sans
+            # pointillés), puis on tente l'extraction.
+            ligne_complete = f"{tampon_titre} {ligne_nettoyee}".strip() if tampon_titre else ligne_nettoyee
+            tampon_titre = ""
+
+            m = _MOTIF_ENTREE_SOMMAIRE_CHAPITRE.match(ligne_complete)
+            if not m:
+                continue
+            numero_texte, titre = m.group(1), m.group(2).strip(" .-–")
+
+            # Exclut les sous-sections (numéro à points) : seul un
+            # niveau chapitre (numéro simple ou romain) est retenu ici.
+            if _MOTIF_NUMERO_SOUS_SECTION.match(numero_texte):
+                continue
+            if not titre:
+                continue
+
+            entrees.append({
+                "numero_texte": numero_texte,
+                "numero_normalise": _normaliser_numero(numero_texte),
+                "titre": titre,
+            })
+        else:
+            # Ligne sans pointillés/numéro : probablement le début d'un
+            # titre trop long, coupé par la mise en page — on la met en
+            # attente pour la recombiner avec la ligne suivante.
+            # Garde-fou : une ligne trop longue n'est presque jamais un
+            # simple fragment de titre (probablement du texte hors
+            # sommaire) -> on ignore plutôt que de fausser l'entrée
+            # suivante.
+            if len(ligne_nettoyee) < 100:
+                tampon_titre = ligne_nettoyee
+
+    return entrees
+
+
+def localiser_chapitres_dans_corps(chapitres_sommaire: list, texte: str, position_apres: int) -> list:
+    """
+    Pour chaque chapitre annoncé dans le sommaire (dans l'ordre de
+    l'auteur), cherche le titre correspondant dans le CORPS du rapport
+    (après la fin du sommaire, jamais avant — sinon on re-matcherait le
+    sommaire lui-même) et construit la liste finale de Chapitre.
+
+    Recoupement par similarité de mots (pas une égalité stricte) : un
+    titre peut être écrit légèrement différemment entre le sommaire et
+    le corps (casse, ponctuation, retour à la ligne).
+
+    Un chapitre non retrouvé (trouve_dans_corps=False) obtient une
+    position = position de fin de la zone de recherche, uniquement pour
+    ne pas casser l'ordre attendu par extraire_transitions — il ne
+    produira pas de vraie transition exploitable, mais n'empêche pas le
+    calcul du score ni l'affichage de l'anomalie correspondante.
+    """
+    corps = texte[position_apres:]
+    matches_disponibles = list(_PATTERN_CHAPITRE.finditer(corps))
+    deja_utilises = set()
+
+    resultats = []
+    for entree in chapitres_sommaire:
+        signature_attendue = _signature_mots(entree["titre"])
+        meilleur_match, meilleure_similarite = None, 0.0
+
+        for i, m in enumerate(matches_disponibles):
+            if i in deja_utilises:
+                continue
+            signature_corps = _signature_mots(m.group(2).strip())
+            if not signature_attendue or not signature_corps:
+                continue
+            intersection = signature_attendue & signature_corps
+            similarite = len(intersection) / len(signature_attendue)
+            if similarite > meilleure_similarite:
+                meilleur_match, meilleure_similarite = m, similarite
+                meilleur_index = i
+
+        if meilleur_match is not None and meilleure_similarite >= SEUIL_SIMILARITE_TITRE:
+            deja_utilises.add(meilleur_index)
+            resultats.append(Chapitre(
+                numero_texte=entree["numero_texte"],
+                numero_normalise=entree["numero_normalise"],
+                position=position_apres + meilleur_match.start(),
+                titre_ligne=meilleur_match.group(0).strip()[:120],
+                trouve_dans_corps=True,
+            ))
+        else:
+            resultats.append(Chapitre(
+                numero_texte=entree["numero_texte"],
+                numero_normalise=entree["numero_normalise"],
+                position=len(texte),  # position neutre, en fin de document
+                titre_ligne=f"{entree['numero_texte']} — {entree['titre']}"[:120],
+                trouve_dans_corps=False,
+            ))
+
+    return resultats
+
+
+# ── Repli : ancienne détection par regex pur dans le corps ────────
+# (utilisée seulement si aucun sommaire exploitable n'a été trouvé)
+
+def detecter_chapitres_par_regex_corps(texte: str) -> list:
+    """
+    Détecte les lignes "Chapitre N" / "Chapter N" par simple regex dans
+    tout le corps, SANS s'appuyer sur le sommaire. Repli utilisé
+    uniquement quand extraire_chapitres_du_sommaire() n'a rien donné
+    d'exploitable (pas de sommaire, sommaire scanné en image, ou moins
+    de 2 entrées de niveau chapitre reconnues).
+
+    Filtre anti faux-positif : deux détections trop rapprochées
+    (< ECART_MIN_ENTRE_CHAPITRES_CORPS caractères) sont le signe d'un
+    sommaire non filtré (une succession d'entrées "Chapitre X ... page")
+    plutôt que de vrais titres séparés par du contenu réel — on ne garde
+    alors que la première de la paire.
+    """
+    matches = [m for m in _PATTERN_CHAPITRE.finditer(texte)]
+    if not matches:
+        return []
+
+    # Filtre 1 : écart minimal avec la détection suivante.
+    filtres = []
+    for i, m in enumerate(matches):
+        fin_zone = matches[i + 1].start() if i + 1 < len(matches) else len(texte)
+        if fin_zone - m.start() >= ECART_MIN_ENTRE_CHAPITRES_CORPS:
+            filtres.append(m)
 
     chapitres = []
-    for m in _PATTERN_CHAPITRE.finditer(texte):
-        if any(debut <= m.start() < fin for debut, fin in plages_sommaire):
-            continue  # entrée de sommaire / table des matières
+    for m in filtres:
+        titre = m.group(2).strip().lstrip(",:;.-– ")
+        if titre and titre[0].islower():
+            continue  # "Chapter 1 presents..." = mention en prose, pas un titre
 
         numero_texte = m.group(1)
         numero_normalise = _normaliser_numero(numero_texte)
 
+        # Filtre 2 : fusionne les détections consécutives de MÊME numéro
+        # (en-tête/pied de page répété sur chaque page du chapitre).
         if (chapitres
                 and numero_normalise is not None
                 and numero_normalise == chapitres[-1].numero_normalise):
-            continue  # répétition (en-tête/pied de page) du même chapitre
+            continue
 
         chapitres.append(Chapitre(
             numero_texte=numero_texte,
             numero_normalise=numero_normalise,
             position=m.start(),
             titre_ligne=m.group(0).strip()[:120],
+            trouve_dans_corps=True,
         ))
     return chapitres
 
@@ -275,48 +468,73 @@ def verifier_numerotation(chapitres: list):
 
 
 def detecter_structure_complete(texte_complet: str, texte_page_garde_ocr: str = "") -> DetectionStructure:
-    """Point d'entrée unique. Lance toutes les détections déterministes sur
-    l'INTÉGRALITÉ du document (couverture complète, pas juste début+fin
-    comme dans l'ancienne version) — un chapitre mal numéroté au milieu du
-    rapport est maintenant détectable.
+    """Point d'entrée unique.
 
-    texte_page_garde_ocr (optionnel) : texte obtenu par OCR de la page de
-    garde (cf. utils.pdf_reader.ocr_page_image), utilisé UNIQUEMENT pour
-    enrichir la détection d'institution — un logo d'établissement (ex:
-    "FSEGSFAX") est souvent une image sans texte sélectionnable, donc
-    invisible à detecter_institution() sur le texte natif seul."""
+    Stratégie de détection des chapitres, dans l'ordre :
+      1. Essaie d'extraire les chapitres depuis le SOMMAIRE (source de
+         vérité de l'auteur) et de les localiser dans le corps.
+      2. Si le sommaire n'a donné aucune entrée exploitable (< 2
+         chapitres de niveau 1 reconnus), retombe sur l'ancienne
+         détection par regex pur dans tout le corps.
 
+    Dans les deux cas, la cohérence de numérotation est vérifiée sur la
+    liste obtenue, dans l'ordre où elle a été construite (ordre du
+    sommaire si disponible, ordre d'apparition dans le corps sinon).
+
+    Un chapitre annoncé au sommaire mais introuvable dans le corps
+    (trouve_dans_corps=False) est ajouté aux anomalies avec un message
+    actionnable, plutôt que de fausser silencieusement le calcul.
+    """
     texte_debut = texte_complet[:TAILLE_PAGE_GARDE]
     texte_debut_institution = (
         f"{texte_debut}\n{texte_page_garde_ocr}" if texte_page_garde_ocr else texte_debut
     )
 
-    chapitres = detecter_chapitres(texte_complet)
+    m_sommaire = _PATTERN_SOMMAIRE.search(texte_complet)
+    chapitres_sommaire = extraire_chapitres_du_sommaire(texte_complet)
+
+    if len(chapitres_sommaire) >= 2 and m_sommaire:
+        chapitres = localiser_chapitres_dans_corps(
+            chapitres_sommaire, texte_complet, position_apres=m_sommaire.end()
+        )
+        chapitres_source = "sommaire"
+    else:
+        chapitres = detecter_chapitres_par_regex_corps(texte_complet)
+        chapitres_source = "corps"
+
     numerotation_ok, anomalies = verifier_numerotation(chapitres)
 
+    # Ajout des chapitres annoncés au sommaire mais jamais retrouvés
+    # dans le corps — anomalie distincte et actionnable, jamais confondue
+    # avec un problème de numérotation.
+    for c in chapitres:
+        if not c.trouve_dans_corps:
+            anomalies.append(
+                f"Le chapitre {c.numero_texte} ({c.titre_ligne.split('—', 1)[-1].strip()}) "
+                f"est annoncé dans le sommaire mais introuvable dans le corps du rapport."
+            )
+            numerotation_ok = False
     return DetectionStructure(
         page_garde=detecter_page_garde(texte_debut),
-        sommaire=bool(_PATTERN_SOMMAIRE.search(texte_complet[:TAILLE_AVANT_PROPOS])),
+        sommaire=bool(m_sommaire),
         remerciements=bool(_PATTERN_REMERCIEMENTS.search(texte_complet[:TAILLE_AVANT_PROPOS])),
-        resume_abstract=(
-            bool(_PATTERN_RESUME.search(texte_complet[:TAILLE_AVANT_PROPOS]))
-            or bool(_PATTERN_RESUME.search(texte_complet[-TAILLE_FIN:]))
-        ),
+        resume_abstract=bool(_PATTERN_RESUME.search(texte_complet)),
         introduction=bool(_PATTERN_INTRODUCTION.search(texte_complet)),
         conclusion_generale=bool(_PATTERN_CONCLUSION.search(texte_complet[-TAILLE_FIN:])),
-        chapitres=chapitres,
+        chapitres=[c for c in chapitres if c.trouve_dans_corps],  # extraire_transitions n'a besoin que des vrais
         numerotation_coherente=numerotation_ok,
         anomalies_numerotation=anomalies,
         institution_detectee=detecter_institution(texte_debut_institution),
+        chapitres_source=chapitres_source,
     )
 
 
 def extraire_transitions(texte_complet: str, chapitres: list, fenetre: int = 400) -> list:
     """Extrait, pour chaque frontière chapitre_i → chapitre_i+1, un court
-    passage (fin du chapitre précédent + début du suivant). C'est TOUT ce
-    que le LLM reçoit pour juger la cohérence des transitions — pas le
-    document entier — ce qui garde le coût du LLM bas tout en couvrant
-    toutes les frontières de chapitres du rapport."""
+    passage (fin du chapitre précédent + début du suivant). Inchangé —
+    ne reçoit désormais que des chapitres réellement trouve_dans_corps
+    (filtrés dans detecter_structure_complete), donc les positions sont
+    toujours fiables."""
     transitions = []
     for i in range(len(chapitres) - 1):
         actuel, suivant = chapitres[i], chapitres[i + 1]

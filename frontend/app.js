@@ -88,6 +88,32 @@
   };
 
   // ═══════════════════════════════════════════════
+  // Ressources contextuelles "Aide" — proposées sous le résultat d'un
+  // agent quand sa priorité est haute/moyenne (inutile de proposer de
+  // l'aide sur un point déjà excellent). On utilise des liens de
+  // RECHERCHE YouTube ciblés (jamais une vidéo précise en dur) : une
+  // vidéo précise peut être supprimée demain (lien mort), alors qu'une
+  // recherche reste toujours valide et montre plusieurs résultats
+  // pertinents. Le lien Scribbr est un vrai guide de référence stable.
+  // ═══════════════════════════════════════════════
+  const RESSOURCES_PAR_AGENT = {
+    structure: [
+      { titre: "Vidéos : structurer un rapport de PFE", url: "https://www.youtube.com/results?search_query=comment+structurer+un+rapport+de+PFE", type: "🎥" },
+      { titre: "Vidéos : rédiger une introduction générale", url: "https://www.youtube.com/results?search_query=r%C3%A9diger+introduction+g%C3%A9n%C3%A9rale+m%C3%A9moire", type: "🎥" },
+    ],
+    biblio: [
+      { titre: "Vidéos : citer sa bibliographie en APA 7", url: "https://www.youtube.com/results?search_query=comment+citer+bibliographie+APA+7+fran%C3%A7ais", type: "🎥" },
+      { titre: "Guide de référence APA 7 (Scribbr)", url: "https://www.scribbr.fr/normes-apa/", type: "📄" },
+    ],
+    langue: [
+      { titre: "Vidéos : améliorer son style académique", url: "https://www.youtube.com/results?search_query=am%C3%A9liorer+style+r%C3%A9daction+acad%C3%A9mique+fran%C3%A7ais", type: "🎥" },
+    ],
+    contenu: [
+      { titre: "Vidéos : bien formuler sa problématique", url: "https://www.youtube.com/results?search_query=formuler+probl%C3%A9matique+m%C3%A9moire+PFE", type: "🎥" },
+    ],
+  };
+
+  // ═══════════════════════════════════════════════
   // État courant
   // ═══════════════════════════════════════════════
   let fichierCourant = null;
@@ -199,7 +225,7 @@
       try {
         const resultat = await analyserAgent(agent.id, reportIdCourant);
         resultats[agent.id] = resultat;
-        afficherResultatAgent(li, resultat);
+        afficherResultatAgent(li, resultat, agent.id);
         marquerEtapeAgent(li, "termine", resultat.priorite);
       } catch (erreur) {
         resultats[agent.id] = null;
@@ -289,7 +315,7 @@
     }
   }
 
-  function afficherResultatAgent(li, resultat) {
+  function afficherResultatAgent(li, resultat, agentId) {
     const corps = li.querySelector(".agent-step-body");
     corps.hidden = false;
     corps.innerHTML = "";
@@ -324,6 +350,14 @@
         corps.appendChild(construireListe(LIBELLES_LISTES[champ], liste, champ === "points_forts"));
       }
     }
+
+    // Ressources contextuelles ("aide") : seulement si l'agent a une
+    // priorité qui justifie une amélioration (pas de bruit sur un point
+    // déjà excellent).
+    const ressources = RESSOURCES_PAR_AGENT[agentId];
+    if (ressources && ressources.length > 0 && resultat.priorite !== "basse") {
+      corps.appendChild(construireListeRessources("💡 Pour t'aider à progresser", ressources));
+    }
   }
 
   function construireListe(titre, elements, estPositif) {
@@ -340,6 +374,32 @@
     elements.forEach((item) => {
       const li = document.createElement("li");
       li.textContent = typeof item === "string" ? item : JSON.stringify(item);
+      ul.appendChild(li);
+    });
+    bloc.appendChild(ul);
+
+    return bloc;
+  }
+
+  function construireListeRessources(titre, ressources) {
+    const bloc = document.createElement("div");
+    bloc.className = "agent-step-list agent-step-ressources";
+
+    const titreEl = document.createElement("p");
+    titreEl.className = "agent-step-list-title";
+    titreEl.textContent = titre;
+    bloc.appendChild(titreEl);
+
+    const ul = document.createElement("ul");
+    ul.className = "agent-step-ul";
+    ressources.forEach((r) => {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = r.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = `${r.type} ${r.titre}`;
+      li.appendChild(a);
       ul.appendChild(li);
     });
     bloc.appendChild(ul);
@@ -495,8 +555,21 @@
 
       remplacerBulleChargement(bulleChargement, corps.reponse, false);
 
-      historiqueChat.push({ role: "user", content: message });
-      historiqueChat.push({ role: "assistant", content: corps.reponse });
+      // BUG CORRIGÉ : le backend signale via garder_historique=false les
+      // tours transitoires (ex: "aucun rapport chargé") qui ne doivent
+      // PAS être renvoyés au LLM lors d'un prochain tour — sinon, une
+      // fois le rapport chargé, renvoyerDerniereQuestionApresUpload()
+      // envoie la MÊME question juste après cet échange dans l'historique,
+      // et le LLM (confus par la répétition) produit une réponse évasive
+      // au lieu de rappeler l'outil d'analyse (cas observé en prod : "je
+      // ne peux pas répondre... informations incomplètes ou incorrectes").
+      // Absence du champ (ancien backend) -> comportement historique
+      // (on garde), pour rester rétrocompatible.
+      const garderHistorique = corps.garder_historique !== false;
+      if (garderHistorique) {
+        historiqueChat.push({ role: "user", content: message });
+        historiqueChat.push({ role: "assistant", content: corps.reponse });
+      }
     } catch (erreur) {
       remplacerBulleChargement(bulleChargement, "Impossible de contacter l'assistant. Le serveur est-il lancé ?", true);
     }
@@ -696,5 +769,198 @@
         if (fichier) deposerFichierDepuisChat(fichier);
       });
     }
+  }
+
+  // ═══════════════════════════════════════════════
+  // Centre d'aide — icône "Aide" en haut, panneau à 3 sections
+  // (Guides par établissement / Vidéos conseillées / Conseils de rédaction)
+  // ═══════════════════════════════════════════════
+  const btnAide = document.getElementById("btn-aide");
+  const aideOverlay = document.getElementById("aide-overlay");
+  const aideClose = document.getElementById("aide-close");
+  const aideSections = document.querySelectorAll(".aide-section");
+
+  let guidesDejaCharges = false;
+  let videosDejaAffichees = false;
+  let redactionDejaAffichee = false;
+
+  function ouvrirAide() {
+    aideOverlay.hidden = false;
+  }
+
+  function fermerAide() {
+    aideOverlay.hidden = true;
+  }
+
+  if (btnAide) btnAide.addEventListener("click", ouvrirAide);
+  if (aideClose) aideClose.addEventListener("click", fermerAide);
+  if (aideOverlay) {
+    aideOverlay.addEventListener("click", (e) => {
+      if (e.target === aideOverlay) fermerAide(); // clic sur le fond, pas le panneau
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && aideOverlay && !aideOverlay.hidden) fermerAide();
+  });
+
+  aideSections.forEach((section) => {
+    const toggle = section.querySelector(".aide-section-toggle");
+    const corps = section.querySelector(".aide-section-body");
+    const nomSection = section.dataset.section;
+
+    toggle.addEventListener("click", async () => {
+      const estOuvert = !corps.hidden;
+      corps.hidden = estOuvert;
+      section.classList.toggle("is-open", !estOuvert);
+
+      if (estOuvert) return; // on vient de fermer, rien à charger
+
+      if (nomSection === "guides") {
+        await afficherSectionGuides(corps);
+      } else if (nomSection === "videos") {
+        afficherSectionVideos(corps);
+      } else if (nomSection === "redaction") {
+        afficherSectionRedaction(corps);
+      }
+    });
+  });
+
+  // ── Guides par établissement (chargés depuis le backend) ─────
+  async function afficherSectionGuides(corps) {
+    if (guidesDejaCharges) return; // déjà rempli lors d'une ouverture précédente
+    corps.innerHTML = '<p class="aide-loading">Chargement des guides…</p>';
+
+    try {
+      const reponse = await fetch(`${API_BASE}/api/guides`);
+      const guidesParInstitution = await reponse.json();
+
+      corps.innerHTML = "";
+      const institutions = Object.keys(guidesParInstitution);
+
+      if (institutions.length === 0) {
+        corps.innerHTML = '<p class="aide-vide">Aucun guide n\'a encore été déposé pour le moment.</p>';
+        guidesDejaCharges = true;
+        return;
+      }
+
+      institutions.forEach((institution) => {
+        const bloc = document.createElement("div");
+        bloc.className = "aide-guide-institution";
+
+        const titre = document.createElement("p");
+        titre.className = "aide-guide-institution-titre";
+        titre.textContent = institution;
+        bloc.appendChild(titre);
+
+        const ul = document.createElement("ul");
+        ul.className = "aide-guide-liste";
+        guidesParInstitution[institution].forEach((nomFichier) => {
+          const li = document.createElement("li");
+          const a = document.createElement("a");
+          a.href = `${API_BASE}/api/guides/${encodeURIComponent(institution)}/${encodeURIComponent(nomFichier)}`;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = `📄 ${nomFichier}`;
+          li.appendChild(a);
+          ul.appendChild(li);
+        });
+        bloc.appendChild(ul);
+        corps.appendChild(bloc);
+      });
+
+      guidesDejaCharges = true;
+    } catch (erreur) {
+      corps.innerHTML = '<p class="aide-erreur">Impossible de charger les guides pour le moment.</p>';
+    }
+  }
+
+  // ── Vidéos conseillées ────────────────────────────────────────
+  // LISTE À COMPLÉTER TOI-MÊME avec les vraies vidéos que tu sélectionnes
+  // sur YouTube (titre + URL exacte de la vidéo). Rien n'est deviné ici :
+  // remplace/complète les entrées ci-dessous par tes propres choix.
+  const VIDEOS_CONSEILLEES = [
+    // { titre: "Comment structurer un rapport de PFE", url: "https://www.youtube.com/watch?v=XXXXXXXXXXX" },
+    // { titre: "Bien citer sa bibliographie en APA 7", url: "https://www.youtube.com/watch?v=XXXXXXXXXXX" },
+    // { titre: "Rédiger une conclusion générale efficace", url: "https://www.youtube.com/watch?v=XXXXXXXXXXX" },
+  ];
+
+  function afficherSectionVideos(corps) {
+    if (videosDejaAffichees) return;
+    corps.innerHTML = "";
+
+    if (VIDEOS_CONSEILLEES.length === 0) {
+      corps.innerHTML = '<p class="aide-vide">Aucune vidéo n\'a encore été ajoutée. Complète le tableau VIDEOS_CONSEILLEES dans app.js.</p>';
+      videosDejaAffichees = true;
+      return;
+    }
+
+    const ul = document.createElement("ul");
+    ul.className = "aide-video-liste";
+    VIDEOS_CONSEILLEES.forEach((v) => {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = v.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = `🎥 ${v.titre}`;
+      li.appendChild(a);
+      ul.appendChild(li);
+    });
+    corps.appendChild(ul);
+    videosDejaAffichees = true;
+  }
+
+  // ── Conseils de rédaction + documents utiles ─────────────────
+  const CONSEILS_REDACTION = [
+    "Rédige d'abord un plan détaillé (chapitres et sous-parties) avant de te lancer dans l'écriture — ça évite les redites et les oublis.",
+    "Une introduction générale doit annoncer clairement la problématique, le contexte et le plan du rapport.",
+    "Chaque chapitre doit se terminer par une courte transition qui annonce le chapitre suivant.",
+    "Utilise un style impersonnel et évite les tournures familières (« on », « je pense que »).",
+    "Relis-toi à voix haute pour repérer les phrases trop longues ou mal construites.",
+    "Vérifie que chaque affirmation importante est appuyée par une source citée.",
+    "La conclusion générale doit répondre explicitement à la problématique posée en introduction, pas juste résumer.",
+  ];
+
+  // Documents génériques utiles pour N'IMPORTE QUEL rapport PFE (pas
+  // propres à une institution précise — voir la section Guides pour ça).
+  const DOCS_REDACTION = [
+    { titre: "Guide de référence APA 7 (Scribbr)", url: "https://www.scribbr.fr/normes-apa/" },
+  ];
+
+  function afficherSectionRedaction(corps) {
+    if (redactionDejaAffichee) return;
+    corps.innerHTML = "";
+
+    const ulConseils = document.createElement("ul");
+    ulConseils.className = "aide-conseils-liste";
+    CONSEILS_REDACTION.forEach((conseil) => {
+      const li = document.createElement("li");
+      li.textContent = conseil;
+      ulConseils.appendChild(li);
+    });
+    corps.appendChild(ulConseils);
+
+    if (DOCS_REDACTION.length > 0) {
+      const titreDocs = document.createElement("p");
+      titreDocs.className = "aide-docs-titre";
+      titreDocs.textContent = "📄 Documents utiles";
+      corps.appendChild(titreDocs);
+
+      const ulDocs = document.createElement("ul");
+      ulDocs.className = "aide-docs-liste";
+      DOCS_REDACTION.forEach((doc) => {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = doc.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = doc.titre;
+        li.appendChild(a);
+        ulDocs.appendChild(li);
+      });
+      corps.appendChild(ulDocs);
+    }
+
+    redactionDejaAffichee = true;
   }
 })();

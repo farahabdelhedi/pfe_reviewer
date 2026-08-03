@@ -853,3 +853,199 @@ input:focus-visible {
   outline: 2px solid var(--navy);
   outline-offset: 2px;
 }
+.agent-step-ressources {
+  background: #f4f6fc;
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.agent-step-ressources a {
+  color: var(--navy);
+  text-decoration: none;
+}
+
+.agent-step-ressources a:hover {
+  text-decoration: underline;
+}
+/* ---------- Bouton Aide + centre d'aide ---------- */
+
+.site-header { position: relative; }
+
+.btn-aide {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--pearl-line);
+  background: var(--pearl);
+  color: var(--navy-dark);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.btn-aide:hover { background: #e6e9f9; }
+
+.aide-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 22, 43, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 24px;
+}
+
+.aide-panel {
+  background: var(--paper);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-soft);
+  max-width: 520px;
+  width: 100%;
+  max-height: 80vh;
+  overflow-y: auto;
+  padding: 24px;
+}
+
+.aide-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.aide-panel-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.aide-close {
+  border: none;
+  background: none;
+  font-size: 18px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.aide-accordion {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aide-section {
+  border: 1px solid var(--pearl-line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.aide-section-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  background: var(--pearl);
+  padding: 14px 16px;
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.aide-section-label { flex: 1; }
+
+.aide-section-chevron {
+  transition: transform 0.15s ease;
+  color: var(--ink-soft);
+}
+
+.aide-section.is-open .aide-section-chevron {
+  transform: rotate(180deg);
+}
+
+.aide-section-body {
+  padding: 14px 16px;
+  background: var(--paper);
+  border-top: 1px solid var(--pearl-line);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.aide-loading, .aide-vide, .aide-erreur {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.aide-erreur { color: var(--bad); }
+
+.aide-guide-institution { margin-bottom: 12px; }
+.aide-guide-institution:last-child { margin-bottom: 0; }
+
+.aide-guide-institution-titre {
+  margin: 0 0 4px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--navy-dark);
+}
+
+.aide-guide-liste, .aide-video-liste, .aide-docs-liste {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aide-guide-liste a, .aide-video-liste a, .aide-docs-liste a {
+  color: var(--navy);
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.aide-guide-liste a:hover, .aide-video-liste a:hover, .aide-docs-liste a:hover {
+  text-decoration: underline;
+}
+
+.aide-conseils-liste {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aide-conseils-liste li {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.aide-docs-titre {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ink-soft);
+}
+
+@media (max-width: 560px) {
+  .btn-aide {
+    position: static;
+    margin-bottom: 12px;
+  }
+}

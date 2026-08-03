@@ -12,6 +12,9 @@
 <body>
 
 <header class="site-header">
+  <button class="btn-aide" id="btn-aide" type="button" title="Aide à la rédaction">
+    <span aria-hidden="true">❓</span> Aide
+  </button>
   <div class="wordmark">
     <span class="wordmark-mark">§</span>
     <span class="wordmark-text">JurIA</span>
@@ -192,6 +195,44 @@
     </div>
   </div>
 </section>
+
+<div class="aide-overlay" id="aide-overlay" hidden>
+  <div class="aide-panel">
+    <div class="aide-panel-header">
+      <h2>Aide à la rédaction</h2>
+      <button class="aide-close" id="aide-close" type="button" aria-label="Fermer">✕</button>
+    </div>
+
+    <div class="aide-accordion" id="aide-accordion">
+      <div class="aide-section" data-section="guides">
+        <button class="aide-section-toggle" type="button">
+          <span class="aide-section-icon">📘</span>
+          <span class="aide-section-label">Guides par établissement</span>
+          <span class="aide-section-chevron" aria-hidden="true">▾</span>
+        </button>
+        <div class="aide-section-body" hidden></div>
+      </div>
+
+      <div class="aide-section" data-section="videos">
+        <button class="aide-section-toggle" type="button">
+          <span class="aide-section-icon">🎥</span>
+          <span class="aide-section-label">Vidéos conseillées</span>
+          <span class="aide-section-chevron" aria-hidden="true">▾</span>
+        </button>
+        <div class="aide-section-body" hidden></div>
+      </div>
+
+      <div class="aide-section" data-section="redaction">
+        <button class="aide-section-toggle" type="button">
+          <span class="aide-section-icon">✍️</span>
+          <span class="aide-section-label">Conseils de rédaction</span>
+          <span class="aide-section-chevron" aria-hidden="true">▾</span>
+        </button>
+        <div class="aide-section-body" hidden></div>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script src="app.js"></script>
 </body>

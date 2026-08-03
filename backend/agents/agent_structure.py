@@ -16,6 +16,15 @@ en place) :
      sous-dossier de GUIDES_DIR.
   4. Le score est calculé en Python à partir de POIDS_SECTIONS_STRUCTURE
      (config.py) — reproductible, jamais inventé par le LLM.
+
+CORRECTIF : le critère "chapitres_numerotes" prenait en compte
+uniquement la PRÉSENCE de chapitres (len(detection.chapitres) > 0),
+jamais leur COHÉRENCE (detection.numerotation_coherente) — un rapport
+avec une numérotation totalement désordonnée (chapitres hors séquence,
+numéros répétés, sauts) pouvait donc obtenir 10/10 sur ce critère. Le
+signal numerotation_coherente est maintenant fiable depuis le passage
+à detection_structure.py v2 (sommaire comme source de vérité), donc il
+est désormais intégré au calcul du score.
 """
 import json
 
@@ -225,7 +234,16 @@ def _calculer_score(
     SECTIONS_OBLIGATION_INCERTAINE_SANS_INSTITUTION (ex: le résumé) ne
     sont pas pénalisées si absentes — on n'a alors aucune preuve
     qu'elles soient obligatoires pour ce rapport précis, seulement pour
-    les institutions dont on connaît le guide.
+      les institutions dont on connaît le guide.
+
+    CORRECTIF : "chapitres_numerotes" ne vérifiait auparavant QUE la
+    présence d'au moins un chapitre détecté (len(detection.chapitres) > 0),
+    jamais la cohérence de leur numérotation. Un rapport avec des
+    chapitres complètement désordonnés (hors séquence, numéros répétés,
+    sauts) pouvait donc obtenir 10/10 sur ce critère alors que
+    detection.anomalies_numerotation listait déjà le problème. Ce champ
+    n'était utilisé que pour l'affichage (sections_manquantes), jamais
+    pour le score lui-même — corrigé ci-dessous.
     """
     criteres_satisfaits = {
         "page_garde": detection.page_garde,
@@ -233,7 +251,7 @@ def _calculer_score(
         "resume_abstract": detection.resume_abstract,
         "remerciements": detection.remerciements,
         "introduction": detection.introduction,
-        "chapitres_numerotes": len(detection.chapitres) > 0,
+        "chapitres_numerotes": len(detection.chapitres) > 0 and detection.numerotation_coherente,
         "conclusion_generale": detection.conclusion_generale,
         "transitions_coherentes": transitions_coherentes,
     }
@@ -254,6 +272,7 @@ def _calculer_score(
         NOMS_LISIBLES[critere]
         for critere, satisfait in criteres_satisfaits.items()
         if not satisfait and critere in NOMS_LISIBLES
+        and not (critere == "chapitres_numerotes" and detection.anomalies_numerotation)
     ]
     # Le résumé reste listé comme "absent" dans le rapport si c'est le
     # cas réel (transparence), même s'il n'a pas été pénalisé dans le
@@ -310,7 +329,8 @@ def analyser_structure(texte_rapport: str, chemin_pdf: str | None = None) -> Res
             present = getattr(detection, champ)
         print(f"   {'✅' if present else '❌'} {label}")
     print(f"   📑 {len(detection.chapitres)} chapitre(s) détecté(s)"
-          + (f" — institution détectée : {detection.institution_detectee}" if detection.institution_detectee else " — institution non identifiée"))
+          + (f" — institution détectée : {detection.institution_detectee}" if detection.institution_detectee else " — institution non identifiée")
+          + f" — source : {detection.chapitres_source}")
     if not detection.numerotation_coherente:
         for a in detection.anomalies_numerotation:
             print(f"   ⚠️  {a}")

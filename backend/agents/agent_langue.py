@@ -12,26 +12,33 @@ except Exception:
     print("   ⚠️  pyspellchecker indisponible → validation par dictionnaire désactivée "
           "(pip install pyspellchecker)")
 
-# Emprunts anglais courants qui restent dans le dictionnaire français
-# (donc validés par le correcteur orthographique) mais qu'on veut quand
-# même pouvoir signaler comme anglicismes stylistiques dans un rapport
-# académique.
 ANGLICISMES_CONNUS_PRIORITAIRES = {
     "meeting", "parking", "footing", "shopping", "camping",
     "planning", "casting", "coaching", "leasing",
 }
 
-# Sigles/noms propres explicitement cités dans le prompt comme non-anglicismes.
-# Complète l'heuristique générique (sigle tout en majuscules) pour les cas
-# où le sigle est parfois écrit en minuscules par le modèle.
-NOMS_PROPRES_SIGLES_CONNUS = {
-    "srtm", "spss", "excel", "python", "biat", "cnss", "pme","digitalisation","fintech"
+SUGGESTIONS_ANGLICISMES_CONNUS = {
+    "meeting": "réunion",
+    "parking": "stationnement",
+    "footing": "course à pied",
+    "shopping": "achats",
+    "planning": "planification",
+    "casting": "sélection",
+    "coaching": "accompagnement",
+    "leasing": "crédit-bail",
 }
 
-# Expressions explicitement listées comme ACCEPTABLES dans le prompt
-# (section "NE SONT PAS DU STYLE NON ACADÉMIQUE"). Si une entrée signalée
-# par le modèle contient l'une d'elles, c'est un faux positif garanti —
-# peu importe ce que le modèle prétend, on rejette.
+# Sigles/noms propres explicitement cités dans le prompt comme non-anglicismes.
+# CORRECTIF : ajout des marques/composants CPU courants ("core", "intel",
+# "amd", "ryzen") — cas observé : "Core" dans "Processeur : Intel Core i5"
+# était traduit à tort en "Processeur" (le mot juste avant dans la phrase !)
+# car ce nom de composant n'était pas dans la liste blanche.
+NOMS_PROPRES_SIGLES_CONNUS = {
+    "srtm", "spss", "excel", "python", "biat", "cnss", "pme",
+    "digitalisation", "fintech",
+    "core", "intel", "amd", "ryzen",
+}
+
 EXPRESSIONS_ACCEPTEES = [
     "la plupart des",
     "avec une différence significative",
@@ -43,36 +50,23 @@ EXPRESSIONS_ACCEPTEES = [
     "par ailleurs",
 ]
 
-# Connecteurs académiques toujours corrects en français. Le modèle les
-# accuse parfois à tort d'être fautifs ("utilisation incorrecte du mot
-# 'ainsi'"...). On ne rejette pas toute phrase qui les contient (elle
-# pourrait contenir une vraie faute ailleurs), seulement les cas où le
-# modèle les DÉSIGNE explicitement comme étant le problème.
 CONNECTEURS_TOUJOURS_CORRECTS = {
     "ainsi", "afin", "en effet", "d'autre part", "par ailleurs",
     "en contrepartie", "de plus", "cependant", "néanmoins", "toutefois",
 }
 
-# Phrases-signaux : si le modèle les inclut dans son propre texte, c'est
-# qu'il contredit lui-même sa détection (il indique explicitement que ce
-# n'est PAS un problème tout en le signalant comme tel).
 PHRASES_AUTO_CONTRADICTION = [
     "est une expression normale", "est une expression standard",
     "est une expression courante", "est une expression statistique normale",
     "est normal", "est standard", "expression académique normale",
     "connecteur académique normal", "format académique normal",
     "est correcte", "n'est pas une faute", "n'est pas un anglicisme",
-    # Règles inventées par le modèle qui n'existent pas dans le prompt
     "commence par un titre", "n'est pas autorisé dans le texte",
     "n'est pas autorisé",
 ]
 
 # ══════════════════════════════════════════════════════════════
 # AGENT LANGUE — version finale
-# Objectif : donner UNE note globale fiable de la qualité
-# linguistique du rapport, avec un découpage logique et robuste
-# qui fonctionne quelle que soit la structure du document
-# (avec ou sans "Chapitre", "Partie", peu ou beaucoup de pages...).
 # ══════════════════════════════════════════════════════════════
 
 
@@ -129,6 +123,9 @@ NE SONT PAS DES ANGLICISMES :
     informatique, développement, internet, réseau, système
   - Les noms propres et sigles : SRTM, SPSS, Excel, Python, BIAT, CNSS, PME
   - Les termes scientifiques universels : khi-carré, corrélation, coefficient
+  - Les acronymes techniques standards (CI/CD, DevOps quand utilisé comme
+    nom propre de discipline, API, SQL...) et les noms de composants
+    matériels (Core, Intel, AMD, Ryzen...)
 
 NE SONT PAS DU STYLE NON ACADÉMIQUE :
   - "la plupart des employés" → expression standard
@@ -206,12 +203,6 @@ Réponds UNIQUEMENT avec un JSON valide, sans texte avant ni après :
 
 # ── 3. Détecter les langues du rapport ──────────────────────────
 def detecter_langues(llm, texte: str) -> dict:
-    """
-    Détecte automatiquement la langue principale et les langues
-    secondaires présentes dans le rapport. Robuste : si la réponse
-    du modèle est mal formée ou incohérente, on retombe sur une
-    valeur par défaut sûre (français) plutôt que de planter.
-    """
     print("   🌍 Détection de la langue du rapport...")
 
     if not texte or not texte.strip():
@@ -256,15 +247,6 @@ def detecter_langues(llm, texte: str) -> dict:
 
 # ── 4. Extraire le contenu principal ────────────────────────────
 def extraire_contenu_principal(texte: str) -> str:
-    """
-    Supprime automatiquement :
-    - La page de garde
-    - Les remerciements et dédicaces
-    - La bibliographie
-    Retourne uniquement le contenu principal.
-    Si aucun repère n'est trouvé (rapport atypique), retourne le
-    texte tel quel plutôt que de risquer une extraction incorrecte.
-    """
     if not texte or not texte.strip():
         return ""
 
@@ -306,9 +288,6 @@ def extraire_contenu_principal(texte: str) -> str:
                     debut_contenu = pos2
                     break
 
-    # Garde-fou : si l'extraction a fini par ne garder presque rien
-    # (rapport atypique où les mots-clés apparaissent au mauvais endroit),
-    # on revient au texte complet plutôt que de perdre le contenu.
     if fin_contenu - debut_contenu < len(texte) * 0.2:
         contenu = texte
     else:
@@ -321,11 +300,6 @@ def extraire_contenu_principal(texte: str) -> str:
 
 
 def filtrer_contenu_statistique(texte: str) -> str:
-    """
-    Supprime les blocs de tableaux statistiques SPSS (fréquences, tests,
-    khi-deux, Kolmogorov-Smirnov...) qui ne sont pas du texte académique
-    à analyser linguistiquement. Garde uniquement les phrases d'interprétation.
-    """
     debut_bloc = [
         r'test kolmogorov-smirnov.*?(?=interprétation|conclusion|section|chapitre|\Z)',
         r'tests statistiques.*?(?=interprétation|conclusion|section|chapitre|\Z)',
@@ -364,24 +338,6 @@ def decouper_en_sections(
     taille_min_fusion: int = 2000,
     max_sections: int = 8,
 ) -> list[str]:
-    """
-    Découpe le rapport en sections logiques, de façon fiable pour
-    N'IMPORTE QUEL rapport (structuré par "Chapitre", par "Partie",
-    sans découpage clair, très court, très long...).
-
-    Stratégie en 4 étapes :
-      1. Tente un découpage par repères structurels (Chapitre, Partie,
-         Introduction, Conclusion).
-      2. Vérifie que ce découpage est cohérent (ni trop fragmenté, ni
-         un seul énorme bloc à cause d'un faux positif) ; sinon, bascule
-         sur un découpage par taille fixe qui coupe toujours à une fin
-         de paragraphe ou de phrase (jamais au milieu d'un mot/d'une idée).
-      3. Fusionne les petites sections voisines pour éviter des scores
-         bruités calculés sur des mini-extraits.
-      4. Si le rapport est très long, échantillonne un nombre raisonnable
-         de sections réparties sur tout le document (début, milieu, fin)
-         plutôt que d'analyser des dizaines de chunks inutilement.
-    """
     texte = (texte or "").strip()
     if not texte:
         return []
@@ -391,7 +347,6 @@ def decouper_en_sections(
     if not _decoupe_est_coherente(sections):
         sections = subdiviser_section(texte, taille_max)
 
-    # S'assurer qu'aucune section ne dépasse la taille maximale
     sections_calibrees = []
     for s in sections:
         if len(s) > taille_max:
@@ -411,7 +366,6 @@ def decouper_en_sections(
 
 
 def _decouper_par_reperes(texte: str) -> list[str]:
-    """Découpe brute par repères structurels usuels d'un rapport PFE."""
     marqueurs = [
         r'chapitre\s+[ivxlcdm\d]+',
         r'partie\s+[ivxlcdm\d]+',
@@ -437,13 +391,6 @@ def _decouper_par_reperes(texte: str) -> list[str]:
 
 
 def _decoupe_est_coherente(sections: list[str]) -> bool:
-    """
-    Un découpage par repères est jugé fiable seulement si :
-    - il produit au moins une section,
-    - il ne produit pas un nombre absurde de sections (faux positifs),
-    - les sections ne sont pas anormalement minuscules (signe que les
-      mots-clés ont matché à de mauvais endroits, ex: table des matières).
-    """
     if not sections:
         return False
     if len(sections) > 30:
@@ -455,7 +402,6 @@ def _decoupe_est_coherente(sections: list[str]) -> bool:
 
 
 def _fusionner_petites_sections(sections: list[str], taille_min: int, taille_max: int) -> list[str]:
-    """Regroupe les sections consécutives trop petites pour éviter des scores bruités."""
     if not sections:
         return sections
 
@@ -485,11 +431,6 @@ def _fusionner_petites_sections(sections: list[str], taille_min: int, taille_max
 
 
 def _echantillonner_sections(sections: list[str], max_sections: int) -> list[str]:
-    """
-    Sélectionne un sous-ensemble représentatif de sections, réparties
-    sur tout le document (et pas seulement le début), pour garder un
-    temps d'analyse raisonnable sur les très longs rapports.
-    """
     if len(sections) <= max_sections:
         return sections
 
@@ -504,12 +445,6 @@ def _echantillonner_sections(sections: list[str], max_sections: int) -> list[str
 
 
 def subdiviser_section(texte: str, taille_max: int = 12000) -> list[str]:
-    """
-    Subdivise une section trop longue.
-    Coupe UNIQUEMENT aux fins de paragraphes (ligne vide)
-    ou aux fins de phrases (point + espace).
-    JAMAIS au milieu d'une phrase.
-    """
     if len(texte) <= taille_max:
         return [texte] if texte.strip() else []
 
@@ -533,7 +468,6 @@ def subdiviser_section(texte: str, taille_max: int = 12000) -> list[str]:
             fin_phrase = texte.rfind(". ", debut, fin)
             if fin_phrase > debut + taille_max * 0.3:
                 fin = fin_phrase + 1
-            # Sinon on coupe là où on est (cas rare, texte sans ponctuation claire)
 
         chunk = texte[debut:fin].strip()
         if len(chunk) > 100:
@@ -546,7 +480,6 @@ def subdiviser_section(texte: str, taille_max: int = 12000) -> list[str]:
 
 # ── 6. Analyser un seul chunk ───────────────────────────────────
 def _parser_json(reponse: str) -> dict | None:
-    """Extrait et parse le JSON contenu dans une réponse du modèle."""
     try:
         debut = reponse.find("{")
         fin = reponse.rfind("}") + 1
@@ -559,11 +492,6 @@ def _parser_json(reponse: str) -> dict | None:
 
 def analyser_chunk(llm, chunk: str, numero: int,
                    total: int, info_langues: dict, max_tentatives: int = 2) -> dict | None:
-    """
-    Envoie un chunk à Llama avec le bon contexte linguistique.
-    Retente une fois en cas de réponse mal formée avant d'abandonner
-    proprement ce chunk (il sera simplement exclu de la moyenne finale).
-    """
     langue_principale = info_langues.get("langue_principale", "inconnue")
     langues_secondaires = info_langues.get("langues_secondaires", [])
     langues_sec_str = ", ".join(langues_secondaires) if langues_secondaires else "aucune langue secondaire"
@@ -582,7 +510,6 @@ def analyser_chunk(llm, chunk: str, numero: int,
         resultat = _parser_json(derniere_reponse)
 
         if resultat is not None and "score" in resultat:
-            # Garde-fou sur le score pour éviter une valeur aberrante
             try:
                 resultat["score"] = max(0, min(10, int(resultat["score"])))
             except (TypeError, ValueError):
@@ -592,7 +519,6 @@ def analyser_chunk(llm, chunk: str, numero: int,
         if tentative < max_tentatives:
             prompt += "\n\nRappel : réponds UNIQUEMENT avec le JSON demandé, rien d'autre."
 
-    # Dernier recours : essayer d'extraire au moins le score
     score_match = re.search(r'"score"\s*:\s*(\d+)', derniere_reponse)
     if score_match:
         return {
@@ -625,21 +551,13 @@ def _retirer_accents(s: str) -> str:
 def est_vrai_anglicisme(entree: dict) -> bool:
     """
     Valide qu'un anglicisme détecté par le modèle est réel.
-    Règles universelles, indépendantes du rapport :
 
-    1. Le mot doit être un dict avec les clés 'mot', 'suggestion' et 'contexte'
-    2. ANCRAGE : le mot doit apparaître littéralement dans le contexte fourni
-       (sinon c'est une hallucination — un mot que le modèle a inventé sans
-       qu'il soit réellement présent dans le texte source)
-    3. Le mot ne doit pas contenir de caractères accentués français → c'est du français
-    4. DICTIONNAIRE : si le mot est reconnu comme un mot français valide
-       (via pyspellchecker), ce n'est pas un anglicisme — SAUF s'il fait
-       partie des emprunts anglais connus qu'on veut quand même signaler
-       (meeting, parking...), qui restent prioritaires sur le dictionnaire
-    5. DICTIONNAIRE : la suggestion proposée doit elle-même être un mot
-       français valide (sinon c'est une suggestion inventée, ex: "satisfecnt")
-    6. Le mot et la suggestion ne doivent pas partager la même racine
-    7. La suggestion doit être différente du mot
+    CORRECTIF : l'ancienne heuristique de sigle testait
+    `mot_original.isalpha()`, ce qui excluait tout mot contenant un "/"
+    ou un "-" (ex: "CI/CD") — donc l'exemption sigle ne se déclenchait
+    jamais pour ce cas, et le LLM "traduisait" un acronyme technique
+    standard. On retire désormais les séparateurs "/" et "-" avant de
+    tester si le résultat est un sigle tout en majuscules.
     """
     if not isinstance(entree, dict):
         return False
@@ -656,15 +574,16 @@ def est_vrai_anglicisme(entree: dict) -> bool:
     if mot in NOMS_PROPRES_SIGLES_CONNUS:
         return False
 
-    # Règle — heuristique générique : un sigle est tout en majuscules,
-    # court, et n'a pas d'équivalent français à proprement parler
-    # (SRTM, PME, CNSS, futur sigle non prévisible dans un autre rapport...)
-    if mot_original.isalpha() and mot_original.isupper() and 2 <= len(mot_original) <= 8:
+    # Règle — heuristique générique de sigle : tout en majuscules, court,
+    # SANS équivalent français à proprement parler. On retire d'abord les
+    # séparateurs "/" et "-" (ex: "CI/CD" -> "CICD") pour que cette
+    # exemption s'applique bien aux acronymes composés, pas seulement aux
+    # sigles d'un seul bloc.
+    mot_sans_separateurs = re.sub(r"[/\-]", "", mot_original)
+    if mot_sans_separateurs.isalpha() and mot_sans_separateurs.isupper() and 2 <= len(mot_sans_separateurs) <= 10:
         return False
 
     # Règle — une suggestion trop "explicative" (parenthèses, "ou équivalent"...)
-    # signale que le modèle invente une réponse plutôt que de donner un
-    # vrai équivalent français court et concret
     if "(" in suggestion or "ou équivalent" in suggestion or "ou un autre" in suggestion:
         return False
     if len(suggestion.split()) > 6:
@@ -686,13 +605,13 @@ def est_vrai_anglicisme(entree: dict) -> bool:
     if _DICT_FR is not None and mot not in ANGLICISMES_CONNUS_PRIORITAIRES:
         premier_mot = mot.split()[0] if mot.split() else mot
         if premier_mot in _DICT_FR:
-            return False  # c'est un mot français ordinaire, pas un anglicisme
+            return False
 
     # Règle 5 — la suggestion doit être un vrai mot français, pas inventé
     if _DICT_FR is not None:
         premier_mot_sug_brut = suggestion.split()[0] if suggestion.split() else suggestion
         if premier_mot_sug_brut not in _DICT_FR:
-            return False  # suggestion probablement hallucinée / mal orthographiée
+            return False
 
     # Règle 6/7 — mot et suggestion ne doivent pas être la même racine
     mot_norm = _retirer_accents(mot).rstrip("s")
@@ -709,7 +628,6 @@ def est_vrai_anglicisme(entree: dict) -> bool:
 
 
 def formater_anglicisme(entree: dict) -> str:
-    """Convertit un objet anglicisme validé en string lisible."""
     mot = entree.get("mot", "?")
     suggestion = entree.get("suggestion", "?")
     contexte = entree.get("contexte", "")
@@ -717,13 +635,6 @@ def formater_anglicisme(entree: dict) -> str:
 
 
 def _cite_un_connecteur_toujours_correct(texte: str) -> bool:
-    """
-    Détecte si le texte du modèle (citation ou explication) désigne
-    explicitement un connecteur académique standard comme étant fautif
-    (ex: "utilisation incorrecte du mot 'ainsi'", "le terme afin est mal
-    employé"). Ces connecteurs sont toujours corrects en français — s'ils
-    sont accusés nommément, c'est une fausse alerte.
-    """
     t = texte.lower()
     for mot in CONNECTEURS_TOUJOURS_CORRECTS:
         if f"'{mot}'" in t or f'"{mot}"' in t or f"mot {mot}" in t or f"terme {mot}" in t:
@@ -732,18 +643,6 @@ def _cite_un_connecteur_toujours_correct(texte: str) -> bool:
 
 
 def _est_auto_contradictoire(texte: str) -> bool:
-    """
-    Détecte trois types de faux positifs déterministes, indépendants
-    de ce que le modèle affirme dans le reste de sa réponse :
-
-    1. Le modèle se contredit lui-même dans le texte (il signale un
-       problème tout en écrivant que c'est normal/correct/standard).
-    2. Le texte contient une expression explicitement listée comme
-       acceptable dans le prompt — le modèle l'a signalée à tort,
-       qu'il le reconnaisse ou non.
-    3. Le modèle accuse nommément un connecteur académique standard
-       (ainsi, afin, en effet...) d'être la source du problème.
-    """
     texte_lower = texte.lower()
     if any(phrase in texte_lower for phrase in PHRASES_AUTO_CONTRADICTION):
         return True
@@ -755,20 +654,13 @@ def _est_auto_contradictoire(texte: str) -> bool:
 
 
 def _est_titre_ou_sommaire(texte: str) -> bool:
-    """
-    Détecte si un fragment cité comme 'faute' est en réalité un titre de
-    chapitre/section ou une ligne de sommaire — jamais une vraie phrase
-    grammaticale. Évite de signaler des 'fautes' sur des intitulés.
-    """
     t = texte.strip()
     if not t:
         return True
 
-    # Ligne de sommaire/légende : texte suivi de pointillés OU de tirets puis un numéro de page
     if re.search(r'[.\-_]{3,}\s*\d*\s*$', t):
         return True
 
-    # Titre de chapitre/section/partie, ou légende de tableau/figure
     if re.match(
         r'^(chapitre|section|partie|sommaire|table des mati[eè]res|'
         r'introduction( g[eé]n[eé]rale)?|conclusion( g[eé]n[eé]rale)?|'
@@ -777,7 +669,6 @@ def _est_titre_ou_sommaire(texte: str) -> bool:
     ) and len(t) < 120:
         return True
 
-    # Ligne très majoritairement en MAJUSCULES et courte → typiquement un titre
     lettres = [c for c in t if c.isalpha()]
     if lettres and len(t) < 100:
         ratio_majuscules = sum(1 for c in lettres if c.isupper()) / len(lettres)
@@ -788,15 +679,6 @@ def _est_titre_ou_sommaire(texte: str) -> bool:
 
 
 def est_vraie_erreur(entree: dict, texte_source: str = "") -> bool:
-    """
-    Valide qu'une faute détectée par le modèle est réelle :
-    1. Doit être un dict avec une 'citation' non vide
-    2. ANCRAGE : la citation doit apparaître littéralement dans le texte source
-    3. La citation ne doit pas être un titre / une ligne de sommaire
-    4. La citation et l'explication ne doivent pas s'auto-contredire ou
-       correspondre à une expression listée comme acceptable
-    5. La correction (si fournie) doit être différente de la citation
-    """
     if not isinstance(entree, dict):
         return False
 
@@ -823,7 +705,6 @@ def est_vraie_erreur(entree: dict, texte_source: str = "") -> bool:
 
 
 def formater_erreur(entree: dict) -> str:
-    """Convertit un objet erreur validé en string lisible."""
     citation = entree.get("citation", "?")
     explication = entree.get("explication", "")
     correction = entree.get("correction", "")
@@ -837,11 +718,6 @@ def formater_erreur(entree: dict) -> str:
 
 
 def est_vrai_style(entree: dict, texte_source: str = "") -> bool:
-    """
-    Valide qu'une expression 'non académique' détectée est réelle :
-    mêmes principes que est_vraie_erreur (ancrage, pas de titre,
-    pas d'auto-contradiction, pas dans la liste blanche du prompt).
-    """
     if not isinstance(entree, dict):
         return False
 
@@ -868,7 +744,6 @@ def est_vrai_style(entree: dict, texte_source: str = "") -> bool:
 
 
 def formater_style(entree: dict) -> str:
-    """Convertit un objet style non académique validé en string lisible."""
     citation = entree.get("citation", "?")
     raison = entree.get("raison", "")
     reformulation = entree.get("reformulation", "")
@@ -881,14 +756,109 @@ def formater_style(entree: dict) -> str:
     return base
 
 
+# ── 7bis. Filet de sécurité DÉTERMINISTE (regex) ─────────────────
+_MOTIF_SE_QUI_QUE = re.compile(r"\bse\s+(qui|que)\b", re.IGNORECASE)
+
+_PLURIEL_VERBES_3E_PERSONNE = {
+    "peut": "peuvent", "doit": "doivent", "fait": "font", "va": "vont",
+    "veut": "veulent", "dit": "disent", "prend": "prennent",
+    "vient": "viennent", "sait": "savent", "voit": "voient",
+    "permet": "permettent", "reste": "restent", "semble": "semblent",
+    "paraît": "paraissent", "possède": "possèdent", "contient": "contiennent",
+    "présente": "présentent", "propose": "proposent", "offre": "offrent",
+    "assure": "assurent", "garantit": "garantissent",
+}
+_MOTIF_ACCORD_SUJET_VERBE = re.compile(
+    r"\b(les|des|ces|nos|vos|leurs)\s+(\w+s)\s+("
+    + "|".join(re.escape(v) for v in _PLURIEL_VERBES_3E_PERSONNE)
+    + r")\b",
+    re.IGNORECASE,
+)
+
+
+def _est_en_debut_de_phrase(texte: str, position: int) -> bool:
+    avant = texte[:position]
+    derniere_frontiere = 0
+    for m in re.finditer(r'[.!?]\s+|\n\s*\n', avant):
+        derniere_frontiere = m.end()
+    intervalle = avant[derniere_frontiere:]
+    return intervalle.strip() == ""
+
+
+def _extraire_contexte(texte: str, debut: int, fin: int, marge: int = 60) -> str:
+    debut_fenetre = max(0, debut - marge)
+    fin_fenetre = min(len(texte), fin + marge)
+    fragment = texte[debut_fenetre:fin_fenetre].strip()
+
+    if debut_fenetre > 0:
+        premier_espace = fragment.find(" ")
+        if premier_espace != -1:
+            fragment = fragment[premier_espace + 1:]
+    if fin_fenetre < len(texte):
+        dernier_espace = fragment.rfind(" ")
+        if dernier_espace != -1:
+            fragment = fragment[:dernier_espace]
+
+    return fragment.strip()
+
+
+def detecter_fautes_deterministes(texte: str) -> list[str]:
+    if not texte:
+        return []
+
+    resultats = []
+
+    for m in _MOTIF_SE_QUI_QUE.finditer(texte):
+        citation = _extraire_contexte(texte, m.start(), m.end())
+        mot_fautif = m.group(0)
+        correction_mot = re.sub(r"^se\b", "ce", mot_fautif, flags=re.IGNORECASE)
+        citation_corrigee = citation.replace(mot_fautif, correction_mot, 1)
+        resultats.append(
+            f'"{citation[:120]}" — confusion homophone "se"/"ce" : "se" est un '
+            f'pronom réfléchi, toujours suivi d\'un verbe, jamais de "qui"/"que" '
+            f'→ "{citation_corrigee[:120]}"'
+        )
+
+    for m in _MOTIF_ACCORD_SUJET_VERBE.finditer(texte):
+        if not _est_en_debut_de_phrase(texte, m.start()):
+            continue
+        verbe_singulier = m.group(3)
+        verbe_pluriel = _PLURIEL_VERBES_3E_PERSONNE.get(verbe_singulier.lower())
+        if not verbe_pluriel:
+            continue
+        citation = _extraire_contexte(texte, m.start(), m.end())
+        citation_corrigee = re.sub(
+            r"\b" + re.escape(verbe_singulier) + r"\b",
+            verbe_pluriel, citation, count=1, flags=re.IGNORECASE
+        )
+        resultats.append(
+            f'"{citation[:120]}" — accord sujet-verbe incorrect : sujet pluriel '
+            f'("{m.group(1)} {m.group(2)}") suivi d\'un verbe au singulier '
+            f'("{verbe_singulier}") → "{citation_corrigee[:120]}"'
+        )
+
+    return resultats
+
+
+def detecter_anglicismes_deterministes(texte: str) -> list[str]:
+    if not texte:
+        return []
+
+    resultats = []
+    for mot, suggestion in SUGGESTIONS_ANGLICISMES_CONNUS.items():
+        motif = re.compile(r'\b' + re.escape(mot) + r's?\b', re.IGNORECASE)
+        m = motif.search(texte)
+        if not m:
+            continue
+        contexte = _extraire_contexte(texte, m.start(), m.end(), marge=60)
+        resultats.append(
+            f'"{m.group(0)}" → utiliser "{suggestion}" | Contexte : {contexte[:80]}'
+        )
+    return resultats
+
+
 # ── 8. Fusionner les résultats en UNE note globale ───────────────
 def fusionner_resultats(resultats: list[dict], chunks: list[str]) -> dict:
-    """
-    Calcule la note globale du rapport = moyenne des scores de chaque
-    section, pondérée par sa taille (une section plus longue pèse plus
-    dans la moyenne). Les chunks ignorés (réponse invalide) sont exclus
-    proprement plutôt que de fausser la moyenne.
-    """
     scores_ponderes = []
     poids_total = 0
     toutes_erreurs = []
@@ -911,7 +881,6 @@ def fusionner_resultats(resultats: list[dict], chunks: list[str]) -> dict:
                     continue
                 texte_formate = formater_erreur(e)
             elif isinstance(e, str) and e.strip():
-                # Fallback si le modèle a répondu avec l'ancien format (string libre)
                 if _est_auto_contradictoire(e) or _est_titre_ou_sommaire(e):
                     continue
                 texte_formate = e
@@ -946,8 +915,6 @@ def fusionner_resultats(resultats: list[dict], chunks: list[str]) -> dict:
     nb_chunks_valides = len([r for r in resultats if r is not None])
 
     if poids_total == 0 or nb_chunks_valides == 0:
-        # Aucune section n'a pu être analysée correctement : on ne
-        # fabrique pas un faux score, on renvoie une note neutre explicite.
         return {
             "score": 5,
             "priorite": "moyenne",
@@ -987,14 +954,6 @@ def fusionner_resultats(resultats: list[dict], chunks: list[str]) -> dict:
 
 # ── 9. Fonction principale ──────────────────────────────────────
 def analyser_langue(texte_rapport: str) -> ResultatLangue:
-    """
-    1. Détecte la langue principale + langues secondaires
-    2. Extrait le contenu principal
-    3. Filtre les tableaux statistiques
-    4. Découpe le texte de façon robuste (quel que soit le type de rapport)
-    5. Analyse chaque section avec le bon contexte linguistique
-    6. Fusionne en une note globale pondérée par la taille des sections
-    """
     print("🔍 Agent langue — démarrage...")
 
     if not texte_rapport or not texte_rapport.strip():
@@ -1015,6 +974,17 @@ def analyser_langue(texte_rapport: str) -> ResultatLangue:
     print("🔍 Filtrage des tableaux statistiques...")
     contenu = filtrer_contenu_statistique(contenu)
 
+    print("🔍 Détections déterministes (regex) supplémentaires...")
+    erreurs_deterministes = detecter_fautes_deterministes(contenu)
+    if erreurs_deterministes:
+        print(f"   🎯 {len(erreurs_deterministes)} faute(s) mécanique(s) détectée(s) "
+              f"par le filet déterministe (indépendant du LLM).")
+
+    anglicismes_deterministes = detecter_anglicismes_deterministes(contenu)
+    if anglicismes_deterministes:
+        print(f"   🎯 {len(anglicismes_deterministes)} anglicisme(s) connu(s) détecté(s) "
+              f"par le filet déterministe (indépendant du LLM).")
+
     print("🔍 Découpage par sections du rapport...")
     chunks = decouper_en_sections(contenu)
     print(f"   📑 {len(chunks)} section(s) retenue(s) pour l'analyse")
@@ -1031,6 +1001,30 @@ def analyser_langue(texte_rapport: str) -> ResultatLangue:
 
     print("📥 Calcul de la note globale...")
     donnees = fusionner_resultats(resultats, chunks)
+
+    if erreurs_deterministes:
+        erreurs_fusionnees = list(erreurs_deterministes)
+        for e in donnees["erreurs"]:
+            deja_presente = any(
+                e[:40].lower() in ex.lower() or ex[:40].lower() in e.lower()
+                for ex in erreurs_fusionnees
+            )
+            if not deja_presente:
+                erreurs_fusionnees.append(e)
+        donnees["erreurs"] = erreurs_fusionnees[:10]
+        donnees["nombre_erreurs"] = len(donnees["erreurs"])
+
+    if anglicismes_deterministes:
+        anglicismes_fusionnes = list(anglicismes_deterministes)
+        for a in donnees["anglicismes"]:
+            deja_presente = any(
+                a[:20].lower() in ax.lower() or ax[:20].lower() in a.lower()
+                for ax in anglicismes_fusionnes
+            )
+            if not deja_presente:
+                anglicismes_fusionnes.append(a)
+        donnees["anglicismes"] = anglicismes_fusionnes[:10]
+
     print(f"   🎯 {donnees['resume']}")
 
     return ResultatLangue(**donnees)
